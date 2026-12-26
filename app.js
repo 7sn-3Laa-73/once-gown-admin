@@ -12,6 +12,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // App State
   let allDresses = [];
+  let publicDresses = [];
+  let privateById = {};
+  let allOrders = [];
+  const PAGE_SIZE = 12;
+  let visibleCount = PAGE_SIZE;
+  let lastFilterKey = '';
+  let orderFilter = 'all';
   let currentFilter = 'all';
   let searchQuery = '';
   const POLL_KEYS = ['evening', 'guest', 'engagement', 'bridal', 'gala'];
@@ -66,6 +73,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('adminLanguageChanged', () => {
       renderPollResults();
       renderDressesGrid();
+      renderOrders();
     });
   }
 
@@ -81,6 +89,10 @@ document.addEventListener('DOMContentLoaded', () => {
       elLoginError.classList.add('hidden');
 
       if (email === ADMIN_EMAIL && pass === ADMIN_PASS) {
+        // Also sign in to Firebase Auth so admin-only collections (dresses_private) can be read
+        if (typeof auth !== 'undefined' && auth) {
+          try { await auth.signInWithEmailAndPassword(email, pass); } catch (err) { console.warn('Firebase auth note:', err.message); }
+        }
         localStorage.setItem('once_gown_admin_session', 'true');
         showDashboard();
         return;
@@ -159,21 +171,56 @@ document.addEventListener('DOMContentLoaded', () => {
 
     startPollListener();
 
+    // Owner contact details live in an admin-only collection; merge them onto each dress
+    const authReady = (typeof auth !== 'undefined' && auth)
+      ? new Promise(res => { const un = auth.onAuthStateChanged(() => { un(); res(); }); })
+      : Promise.resolve();
+
+    authReady.then(() => {
+      db.collection('dresses_private').onSnapshot((snapshot) => {
+        privateById = {};
+        snapshot.forEach(doc => { privateById[doc.id] = doc.data(); });
+        mergeDresses();
+      }, (error) => {
+        console.warn('Private owner data unavailable (sign in with Firebase Auth):', error.message);
+      });
+
+      db.collection('orders').onSnapshot((snapshot) => {
+        allOrders = [];
+        snapshot.forEach(doc => allOrders.push({ id: doc.id, ...doc.data() }));
+        allOrders.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        renderOrders();
+      }, (error) => {
+        console.warn('Orders unavailable (sign in with Firebase Auth):', error.message);
+        if (elOrdersGrid) elOrdersGrid.innerHTML = '<div class="empty-state" style="grid-column: 1 / -1; padding: 30px;">⚠️ ' + error.message + '</div>';
+      });
+    });
+
     db.collection('dresses').onSnapshot((snapshot) => {
-      allDresses = [];
+      publicDresses = [];
       snapshot.forEach(doc => {
-        allDresses.push({
+        publicDresses.push({
           id: doc.id,
           ...doc.data()
         });
       });
-
-      console.log(`✨ [Once Gown Admin] Synced ${allDresses.length} dresses from Firestore.`);
-      updateStats();
-      renderDressesGrid();
+      mergeDresses();
     }, (error) => {
       console.error('❌ Error listening to Firestore collection:', error);
     });
+  }
+
+  // Coalesce back-to-back snapshots (dresses + dresses_private) into a single re-render
+  let mergeTimer = null;
+  function mergeDresses() {
+    if (mergeTimer) return;
+    mergeTimer = setTimeout(() => {
+      mergeTimer = null;
+      allDresses = publicDresses.map(d => ({ ...d, ...(privateById[d.id] || {}) }));
+      console.log(`✨ [Once Gown Admin] Synced ${allDresses.length} dresses from Firestore.`);
+      updateStats();
+      renderDressesGrid();
+    }, 80);
   }
 
   // -------------------------------------------------------------
@@ -258,7 +305,11 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    filtered.forEach(dress => {
+    // Render in pages so the first screen appears quickly
+    const filterKey = currentFilter + '|' + searchQuery;
+    if (filterKey !== lastFilterKey) { lastFilterKey = filterKey; visibleCount = PAGE_SIZE; }
+
+    filtered.slice(0, visibleCount).forEach(dress => {
       const coverImage = (dress.images && dress.images.length > 0) ? dress.images[0] : 'assets/logo.jpg';
       const formattedPhone = (dress.phone || '').replace(/\D/g, '');
       const waNumber = formattedPhone.startsWith('0') ? '20' + formattedPhone.substring(1) : formattedPhone;
@@ -284,9 +335,11 @@ document.addEventListener('DOMContentLoaded', () => {
       card.className = 'dress-card';
       card.innerHTML = `
         <div class="dress-cover-frame">
-          <img src="${coverImage}" class="dress-cover-img" alt="صورة الفستان" />
+          <img src="${coverImage}" class="dress-cover-img" alt="صورة الفستان" loading="lazy" decoding="async" />
           <span class="status-badge ${badgeClass}">${statusText}</span>
           <span class="listing-type-badge">${listingTypeStr}</span>
+          ${(dress.availability && dress.availability !== 'available') ? `<span class="avail-badge">${adminI18n.t('avail.' + dress.availability)}</span>` : ''}
+          ${(dress.images && dress.images.length > 1) ? `<span class="photo-count-badge">📷 ${dress.images.length}</span>` : ''}
         </div>
 
         <div class="dress-body">
@@ -333,9 +386,25 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
         </div>
       `;
+      const coverEl = card.querySelector('.dress-cover-frame');
+      if (coverEl && dress.images && dress.images.length) {
+        coverEl.style.cursor = 'zoom-in';
+        coverEl.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(dress.images, 0); });
+      }
 
       elDressesGrid.appendChild(card);
     });
+
+    if (filtered.length > visibleCount) {
+      const more = document.createElement('div');
+      more.style.cssText = 'grid-column: 1 / -1; text-align: center; padding: 10px;';
+      more.innerHTML = `<button type="button" class="btn-sm" id="btnShowMore" style="padding: 12px 28px; font-size: 0.9rem;">${adminI18n.lang === 'ar' ? 'عرض المزيد' : 'Show more'} (${filtered.length - visibleCount})</button>`;
+      elDressesGrid.appendChild(more);
+      more.querySelector('#btnShowMore').addEventListener('click', () => {
+        visibleCount += PAGE_SIZE;
+        renderDressesGrid();
+      });
+    }
 
     // Attach Action Event Listeners
     elDressesGrid.querySelectorAll('.btn-change-status').forEach(btn => {
@@ -448,7 +517,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ${images.length > 0 ? `
         <div class="gallery-scroller">
           ${images.map((img, idx) => `
-            <img src="${img}" class="gallery-thumb" alt="صورة ${idx + 1}" onclick="window.open('${img}', '_blank')" />
+            <img src="${img}" class="gallery-thumb" alt="صورة ${idx + 1}" data-idx="${idx}" />
           `).join('')}
         </div>
       ` : ''}
@@ -525,12 +594,34 @@ document.addEventListener('DOMContentLoaded', () => {
       </div>
 
       <!-- Footer Modal Decision Actions -->
+      <div class="modal-section-card" style="margin-top: 18px;">
+        <div class="modal-section-title">🏷️ ${adminI18n.t('avail.label')}</div>
+        <select id="availabilitySelect" class="form-input">
+          ${['available', 'reserved', 'rented', 'sold'].map(v => `<option value="${v}" ${(dress.availability || 'available') === v ? 'selected' : ''}>${adminI18n.t('avail.' + v)}</option>`).join('')}
+        </select>
+      </div>
+
       <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 24px; flex-wrap: wrap;">
         <button type="button" class="btn-sm btn-approve" style="padding: 10px 20px; font-size: 0.88rem;" onclick="updateDressStatusDirect('${dress.id}', 'approved')">${adminI18n.t('card.approveBtn')} ✨</button>
         <button type="button" class="btn-sm btn-reject" style="padding: 10px 20px; font-size: 0.88rem;" onclick="updateDressStatusDirect('${dress.id}', 'rejected')">${adminI18n.t('card.rejectBtn')} ❌</button>
         <button type="button" class="btn-sm" style="padding: 10px 20px; font-size: 0.88rem; background: var(--status-rejected); color:#FFF;" onclick="deleteDressDirect('${dress.id}')">${adminI18n.t('card.deleteBtn')} 🗑️</button>
       </div>
     `;
+
+    const elAvail = document.getElementById('availabilitySelect');
+    if (elAvail) {
+      elAvail.addEventListener('change', async () => {
+        try {
+          await db.collection('dresses').doc(dress.id).update({ availability: elAvail.value });
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    }
+
+    elModalContent.querySelectorAll('.gallery-thumb').forEach(img => {
+      img.addEventListener('click', () => openLightbox(images, Number(img.dataset.idx)));
+    });
 
     if (elModalOverlay) elModalOverlay.classList.add('active');
   }
@@ -547,6 +638,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (confirm(confirmMsg)) {
       if (typeof db !== 'undefined' && db) {
         await db.collection('dresses').doc(id).delete();
+        try { await db.collection('dresses_private').doc(id).delete(); } catch (e) { console.warn(e.message); }
         if (elModalOverlay) elModalOverlay.classList.remove('active');
       }
     }
@@ -564,5 +656,223 @@ document.addEventListener('DOMContentLoaded', () => {
         elModalOverlay.classList.remove('active');
       }
     });
+  }
+
+  // -------------------------------------------------------------
+  // 7. Orders (cash-on-delivery orders from the store)
+  // -------------------------------------------------------------
+
+  const elOrdersGrid = document.getElementById('ordersGrid');
+  const elDressesView = document.getElementById('dressesView');
+  const elOrdersView = document.getElementById('ordersView');
+  const elTabDresses = document.getElementById('tabDresses');
+  const elTabOrders = document.getElementById('tabOrders');
+  const elOrdersNewBadge = document.getElementById('ordersNewBadge');
+  const ORDER_STATUSES = ['new', 'confirmed', 'delivered', 'cancelled'];
+
+  function escHtml(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function showTab(tab) {
+    const isOrders = tab === 'orders';
+    if (elDressesView) elDressesView.classList.toggle('hidden', isOrders);
+    if (elOrdersView) elOrdersView.classList.toggle('hidden', !isOrders);
+    if (elTabDresses) elTabDresses.classList.toggle('active', !isOrders);
+    if (elTabOrders) elTabOrders.classList.toggle('active', isOrders);
+  }
+  if (elTabDresses) elTabDresses.addEventListener('click', () => showTab('dresses'));
+  if (elTabOrders) elTabOrders.addEventListener('click', () => showTab('orders'));
+
+  document.querySelectorAll('[data-ofilter]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('[data-ofilter]').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      orderFilter = chip.dataset.ofilter;
+      renderOrders();
+    });
+  });
+
+
+  // Keep each gown's store availability in step with its order:
+  // confirmed -> reserved, delivered -> rented (rent) / sold (buy), new/cancelled -> available again
+  async function syncAvailabilityForOrder(orderId, newStatus) {
+    const order = allOrders.find(o => o.id === orderId);
+    if (!order) return;
+    const batch = db.batch();
+    let writes = 0;
+    (order.items || []).forEach(it => {
+      let next;
+      if (newStatus === 'confirmed') next = 'reserved';
+      else if (newStatus === 'delivered') next = it.mode === 'rent' ? 'rented' : 'sold';
+      else next = 'available';
+
+      if (next === 'available') {
+        // Don't free a gown that another active order still holds
+        const heldElsewhere = allOrders.some(o => o.id !== orderId &&
+          ['confirmed', 'delivered'].includes(o.status) &&
+          (o.items || []).some(x => x.dressId === it.dressId));
+        if (heldElsewhere) return;
+      }
+      batch.update(db.collection('dresses').doc(it.dressId), { availability: next });
+      writes++;
+    });
+    if (!writes) return;
+    try { await batch.commit(); } catch (err) { console.warn('Availability sync failed:', err.message); }
+  }
+
+  function renderOrders() {
+    if (!elOrdersGrid) return;
+    const t = k => adminI18n.t(k);
+    const newCount = allOrders.filter(o => (o.status || 'new') === 'new').length;
+    if (elOrdersNewBadge) {
+      elOrdersNewBadge.textContent = newCount;
+      elOrdersNewBadge.classList.toggle('hidden', newCount === 0);
+    }
+
+    const list = allOrders.filter(o => orderFilter === 'all' || (o.status || 'new') === orderFilter);
+    if (!list.length) {
+      elOrdersGrid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1; text-align:center; padding: 40px; color: var(--text-secondary);">${t('order.noResults')}</div>`;
+      return;
+    }
+
+    elOrdersGrid.innerHTML = list.map(o => {
+      const c = o.customer || {};
+      const status = o.status || 'new';
+      const digits = String(c.phone || '').replace(/\D/g, '');
+      const wa = digits.startsWith('0') ? '20' + digits.substring(1) : digits;
+      const when = o.createdAt ? new Date(o.createdAt).toLocaleString(adminI18n.lang === 'ar' ? 'ar-EG' : 'en-GB') : '';
+      const items = (o.items || []).map(it => {
+        const dress = allDresses.find(d => d.id === it.dressId);
+        const img = (dress && dress.images && dress.images[0]) || 'assets/logo.jpg';
+        return `<div style="display:flex; gap:10px; align-items:center; margin-bottom:8px;">
+          <img src="${escHtml(img)}" alt="" style="width:46px; height:60px; object-fit:cover; border-radius:8px;" />
+          <div style="font-size:0.85rem;">
+            <strong>${escHtml(it.title)}</strong><br />
+            ${it.mode === 'rent' ? t('order.rent') : t('order.buy')} • ${Number(it.price).toLocaleString()}
+            ${it.deposit ? ` + ${t('order.deposit')} ${Number(it.deposit).toLocaleString()}` : ''}
+            ${it.rentDuration ? ` • ${escHtml(it.rentDuration)}` : ''}
+          </div>
+        </div>`;
+      }).join('');
+
+      return `
+        <div class="dress-card" style="padding:18px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <strong>${t('order.no')} #${escHtml(o.id.slice(0, 8).toUpperCase())}</strong>
+            <span style="font-size:0.78rem; color:var(--text-secondary);">${escHtml(when)}</span>
+          </div>
+          <div style="font-size:0.88rem; line-height:1.8; margin-bottom:10px;">
+            <div><strong>${t('order.customer')}:</strong> ${escHtml(c.name)}</div>
+            <div><strong>${t('order.phone')}:</strong> ${escHtml(c.phone)}
+              ${wa ? `<a href="https://wa.me/${wa}" target="_blank" class="whatsapp-link">📱 ${t('order.whatsapp')}</a>` : ''}</div>
+            <div><strong>${t('order.address')}:</strong> ${escHtml([c.governorate, c.city, c.address].filter(Boolean).join(' - '))}</div>
+            ${c.notes ? `<div><strong>${t('order.notes')}:</strong> ${escHtml(c.notes)}</div>` : ''}
+          </div>
+          <div style="margin-bottom:10px;"><strong style="font-size:0.85rem;">${t('order.items')}</strong><div style="margin-top:6px;">${items}</div></div>
+          <div style="font-weight:700; color:var(--rose-deep); margin-bottom:12px;">${t('order.total')}: ${Number(o.total || 0).toLocaleString()}</div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <select class="form-input order-status-select" data-id="${escHtml(o.id)}" style="flex:1;">
+              ${ORDER_STATUSES.map(st => `<option value="${st}" ${st === status ? 'selected' : ''}>${t('order.status.' + st)}</option>`).join('')}
+            </select>
+            <button type="button" class="btn-sm btn-reject order-delete-btn" data-id="${escHtml(o.id)}">${t('order.delete')} 🗑️</button>
+          </div>
+        </div>`;
+    }).join('');
+
+    elOrdersGrid.querySelectorAll('.order-status-select').forEach(sel => {
+      sel.addEventListener('change', async () => {
+        try {
+          await db.collection('orders').doc(sel.dataset.id).update({ status: sel.value, updatedAt: new Date().toISOString() });
+          await syncAvailabilityForOrder(sel.dataset.id, sel.value);
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    });
+    elOrdersGrid.querySelectorAll('.order-delete-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(t('order.deleteConfirm'))) return;
+        try { await db.collection('orders').doc(btn.dataset.id).delete(); } catch (err) { alert(err.message); }
+      });
+    });
+  }
+
+  // -------------------------------------------------------------
+  // 8. Image Lightbox (browse all photos of a gown)
+  // -------------------------------------------------------------
+
+  let lbImages = [];
+  let lbIndex = 0;
+  let elLightbox = null;
+
+  function buildLightbox() {
+    elLightbox = document.createElement('div');
+    elLightbox.className = 'lightbox-overlay';
+    elLightbox.innerHTML = `
+      <button type="button" class="lightbox-close" aria-label="Close">✕</button>
+      <button type="button" class="lightbox-nav lightbox-prev" aria-label="Previous">‹</button>
+      <img class="lightbox-img" alt="" />
+      <button type="button" class="lightbox-nav lightbox-next" aria-label="Next">›</button>
+      <div class="lightbox-counter"></div>
+      <div class="lightbox-strip"></div>`;
+    document.body.appendChild(elLightbox);
+
+    elLightbox.addEventListener('click', (e) => { if (e.target === elLightbox) closeLightbox(); });
+    elLightbox.querySelector('.lightbox-close').addEventListener('click', closeLightbox);
+    // Physical direction: left button goes to the previous photo in both LTR and RTL
+    elLightbox.querySelector('.lightbox-prev').addEventListener('click', () => stepLightbox(-1));
+    elLightbox.querySelector('.lightbox-next').addEventListener('click', () => stepLightbox(1));
+    elLightbox.querySelector('.lightbox-strip').addEventListener('click', (e) => {
+      const th = e.target.closest('[data-i]');
+      if (th) { lbIndex = Number(th.dataset.i); showLightbox(); }
+    });
+
+    let touchX = null;
+    elLightbox.addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, { passive: true });
+    elLightbox.addEventListener('touchend', (e) => {
+      if (touchX === null) return;
+      const dx = e.changedTouches[0].clientX - touchX;
+      touchX = null;
+      if (Math.abs(dx) > 50) stepLightbox(dx < 0 ? 1 : -1);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!elLightbox.classList.contains('active')) return;
+      if (e.key === 'Escape') closeLightbox();
+      else if (e.key === 'ArrowRight') stepLightbox(1);
+      else if (e.key === 'ArrowLeft') stepLightbox(-1);
+    });
+  }
+
+  function openLightbox(images, index) {
+    if (!images || !images.length) return;
+    if (!elLightbox) buildLightbox();
+    lbImages = images;
+    lbIndex = index || 0;
+    elLightbox.querySelector('.lightbox-strip').innerHTML = images.map((src, i) =>
+      `<img src="${escHtml(src)}" data-i="${i}" alt="" />`).join('');
+    elLightbox.classList.add('active');
+    showLightbox();
+  }
+
+  function stepLightbox(delta) {
+    lbIndex = (lbIndex + delta + lbImages.length) % lbImages.length;
+    showLightbox();
+  }
+
+  function showLightbox() {
+    elLightbox.querySelector('.lightbox-img').src = lbImages[lbIndex];
+    elLightbox.querySelector('.lightbox-counter').textContent = `${lbIndex + 1} / ${lbImages.length}`;
+    const multi = lbImages.length > 1;
+    elLightbox.querySelectorAll('.lightbox-nav, .lightbox-strip').forEach(el => { el.style.display = multi ? '' : 'none'; });
+    elLightbox.querySelectorAll('.lightbox-strip img').forEach((el, i) => {
+      el.classList.toggle('current', i === lbIndex);
+      if (i === lbIndex) el.scrollIntoView({ block: 'nearest', inline: 'center' });
+    });
+  }
+
+  function closeLightbox() {
+    if (elLightbox) elLightbox.classList.remove('active');
   }
 });

@@ -113,6 +113,13 @@
         <div id="pollResultsList"></div>
       </div>
 
+      <!-- Section Tabs -->
+      <div class="filter-chips" style="margin-bottom: 16px;">
+        <button type="button" class="filter-chip active" id="tabDresses" data-i18n="tab.dresses">الفساتين 👗</button>
+        <button type="button" class="filter-chip" id="tabOrders"><span data-i18n="tab.orders">الطلبات 🛍️</span> <span id="ordersNewBadge" class="hidden" style="background: var(--status-rejected); color:#fff; border-radius:999px; padding:1px 8px; font-size:0.72rem;">0</span></button>
+      </div>
+
+      <div id="dressesView">
       <!-- Search & Filters Toolbar -->
       <div class="toolbar-card">
         <div class="search-box">
@@ -129,6 +136,21 @@
 
       <!-- Dresses Submissions Grid -->
       <div class="dresses-grid" id="dressesGrid"></div>
+      </div>
+
+      <!-- Orders View -->
+      <div id="ordersView" class="hidden">
+        <div class="toolbar-card">
+          <div class="filter-chips" id="orderFilters">
+            <button type="button" class="filter-chip active" data-ofilter="all" data-i18n="ofilter.all">الكل</button>
+            <button type="button" class="filter-chip" data-ofilter="new" data-i18n="ofilter.new">جديد 🆕</button>
+            <button type="button" class="filter-chip" data-ofilter="confirmed" data-i18n="ofilter.confirmed">مؤكد ✅</button>
+            <button type="button" class="filter-chip" data-ofilter="delivered" data-i18n="ofilter.delivered">تم التسليم 📦</button>
+            <button type="button" class="filter-chip" data-ofilter="cancelled" data-i18n="ofilter.cancelled">ملغي ❌</button>
+          </div>
+        </div>
+        <div class="dresses-grid" id="ordersGrid"></div>
+      </div>
 
     </main>
 

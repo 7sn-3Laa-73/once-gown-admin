@@ -26,6 +26,11 @@ function initAdminFirebase() {
         firebaseApp = firebase.app();
       }
       db = firebase.firestore();
+      // Keep a local cache so repeat visits show the data instantly, then sync only changes
+      try {
+        db.settings({ cacheSizeBytes: firebase.firestore.CACHE_SIZE_UNLIMITED });
+        db.enablePersistence({ synchronizeTabs: true }).catch(err => console.warn('Firestore cache disabled:', err.code));
+      } catch (e) { console.warn('Firestore cache setup skipped:', e.message); }
       auth = firebase.auth();
       console.log('✨ [Once Gown Admin] Connected to Firebase Backend successfully!');
     }
