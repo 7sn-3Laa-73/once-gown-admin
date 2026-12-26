@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>Once Gown | تحويل الفساتين القديمة</title>
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    .convert-page { max-width: 640px; margin: 0 auto; padding: 32px 16px 64px; }
+    .convert-page h1 { font-size: 1.4rem; color: var(--rose-deep); margin-bottom: 8px; }
+    .convert-page h2 { font-size: 1.05rem; color: var(--rose-deep); margin-bottom: 6px; }
+    .convert-page p { color: var(--text-secondary); line-height: 1.7; margin-bottom: 12px; }
+    .convert-page section { background: #fff; border: 1px solid var(--border-color); border-radius: 16px; padding: 18px; margin-top: 16px; }
+    .convert-page .btn-sm { padding: 11px 20px; font-size: 0.9rem; }
+    .convert-page button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .convert-page .form-input { margin-bottom: 10px; }
+    .convert-check { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .convert-status { margin-top: 12px; font-weight: 600; min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <main class="convert-page">
+    <h1>تحويل الفساتين القديمة</h1>
+    <p>بينقل صور الفساتين القديمة لمكان منفصل ويعمل لها صورة مصغّرة، فالأدمن والمتجر يفتحوا أسرع. البيانات والصور نفسها مش بتتغيّر. سيب الصفحة مفتوحة لحد ما تخلص.</p>
+
+    <section id="loginBox" class="hidden">
+      <h2>تسجيل الدخول</h2>
+      <form id="loginForm">
+        <input type="email" id="loginEmail" class="form-input" placeholder="إيميل الأدمن" aria-label="إيميل الأدمن" autocomplete="username" required />
+        <input type="password" id="loginPass" class="form-input" placeholder="كلمة المرور" aria-label="كلمة المرور" autocomplete="current-password" required />
+        <button type="submit" class="btn-sm btn-approve">دخول</button>
+      </form>
+      <div class="convert-status" id="loginStatus" role="status"></div>
+    </section>
+
+    <div id="steps" class="hidden">
+      <section>
+        <h2>1. النسخة الاحتياطية</h2>
+        <p>بينزّل ملف على جهازك فيه كل الفساتين بصورها. فيه بيانات عميلات، فما تشاركهوش مع حد.</p>
+        <button type="button" class="btn-sm btn-approve" id="btnBackup">تنزيل النسخة الاحتياطية</button>
+        <div class="convert-status" id="backupStatus" role="status"></div>
+      </section>
+
+      <section>
+        <h2>2. التحويل</h2>
+        <label class="convert-check"><input type="checkbox" id="backupSeen" disabled /> فتحت مجلد التنزيلات ولقيت الملف</label>
+        <button type="button" class="btn-sm btn-approve" id="btnConvert" disabled>بدء التحويل</button>
+        <div class="convert-status" id="convertStatus" role="status"></div>
+      </section>
+
+      <section>
+        <h2>استرجاع (لو حصلت مشكلة بس)</h2>
+        <p>اختار ملف النسخة الاحتياطية، والصور هترجع لمكانها القديم.</p>
+        <input type="file" id="restoreFile" class="form-input" accept=".json" aria-label="ملف النسخة الاحتياطية" />
+        <button type="button" class="btn-sm btn-reject" id="btnRestore">استرجاع</button>
+        <div class="convert-status" id="restoreStatus" role="status"></div>
+      </section>
+    </div>
+  </main>
+
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+  <script src="firebase-config.js"></script>
+  <script src="gown-data.js"></script>
+  <script src="convert.js"></script>
+</body>
+</html>
