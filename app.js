@@ -16,12 +16,11 @@ document.addEventListener('DOMContentLoaded', () => {
   let privateById = {};
   let allOrders = [];
   const PAGE_SIZE = 10;
-  let pageLimit = PAGE_SIZE;
+  const FIRST_SIZE = 3;
+  let dressPager = null;
   let hasMoreDresses = false;
-  let dressesUnsub = null;
-  let orderByCreated = true;
+  let dressesLoading = true;
   let serverCounts = null;
-  const extraPhotosCache = {};
   let orderFilter = 'all';
   let currentFilter = 'all';
   let searchQuery = '';
@@ -181,6 +180,7 @@ document.addEventListener('DOMContentLoaded', () => {
       : Promise.resolve();
 
     authReady.then(() => {
+      refreshServerCounts();
       db.collection('dresses_private').onSnapshot((snapshot) => {
         privateById = {};
         snapshot.forEach(doc => { privateById[doc.id] = doc.data(); });
@@ -203,49 +203,57 @@ document.addEventListener('DOMContentLoaded', () => {
     startDressesListener();
   }
 
-  // Dresses are loaded a page at a time (10 by default); "Show more" re-subscribes with a larger limit.
-  // Documents already downloaded come from the local cache, so only the new ones are fetched.
+  // Dresses load a page at a time: a few first, then the rest of the page (see gown-data.js)
   function startDressesListener() {
-    if (dressesUnsub) dressesUnsub();
-    let q = db.collection('dresses');
-    if (currentFilter !== 'all') q = q.where('status', '==', currentFilter);
-    if (orderByCreated) q = q.orderBy('createdAt', 'desc');
-    dressesUnsub = q.limit(pageLimit).onSnapshot((snapshot) => {
-      publicDresses = [];
-      snapshot.forEach(doc => {
-        publicDresses.push({ id: doc.id, ...doc.data() });
-      });
-      if (!orderByCreated) publicDresses.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      hasMoreDresses = snapshot.size >= pageLimit;
-      mergeDresses();
-      refreshServerCounts();
-    }, (error) => {
-      if (orderByCreated && error.code === 'failed-precondition') {
-        console.warn('Create the suggested Firestore index for ordered filtering:', error.message);
-        orderByCreated = false;
-        startDressesListener();
-        return;
+    if (dressPager) dressPager.stop();
+    publicDresses = [];
+    hasMoreDresses = false;
+    dressesLoading = true;
+    dressPager = createGownPager({
+      status: currentFilter === 'all' ? '' : currentFilter,
+      firstSize: FIRST_SIZE,
+      pageSize: PAGE_SIZE,
+      onChange: (list, state) => {
+        publicDresses = list;
+        hasMoreDresses = state.hasMore;
+        dressesLoading = state.loading;
+        mergeDresses();
+        refreshServerCounts();
+      },
+      onError: (error) => {
+        console.error('❌ Error listening to Firestore collection:', error);
+        dressesLoading = false;
+        mergeDresses();
       }
-      console.error('❌ Error listening to Firestore collection:', error);
     });
   }
 
-  // Totals for the stat cards come from server-side counts, not from the loaded page
+  // Totals for the stat cards are counted on the server, not from the loaded page.
+  // The compat SDK has no count(), so this calls the REST endpoint as the signed-in admin.
+  async function countDresses(status) {
+    const structuredQuery = { from: [{ collectionId: 'dresses' }] };
+    if (status) structuredQuery.where = { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: status } } };
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch(`https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents:runAggregationQuery`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ structuredAggregationQuery: { structuredQuery, aggregations: [{ alias: 'n', count: {} }] } })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return Number((await res.json())[0].result.aggregateFields.n.integerValue);
+  }
+
   let countsTimer = null;
   function refreshServerCounts() {
     if (countsTimer) return;
     countsTimer = setTimeout(async () => {
       countsTimer = null;
-      const col = db.collection('dresses');
-      if (typeof col.count !== 'function') { serverCounts = null; updateStats(); return; }
+      if (!auth || !auth.currentUser) return;
       try {
-        const get = q => q.count().get().then(s => s.data().count);
-        const [total, approved, rejected] = await Promise.all([
-          get(col), get(col.where('status', '==', 'approved')), get(col.where('status', '==', 'rejected'))
-        ]);
+        const [total, approved, rejected] = await Promise.all([countDresses(), countDresses('approved'), countDresses('rejected')]);
         serverCounts = { total, approved, rejected, pending: Math.max(0, total - approved - rejected) };
       } catch (e) {
-        console.warn('Count aggregation unavailable:', e.message);
+        console.warn('Server counts unavailable:', e.message);
         serverCounts = null;
       }
       updateStats();
@@ -288,9 +296,8 @@ document.addEventListener('DOMContentLoaded', () => {
       document.querySelectorAll('.filter-chip[data-filter]').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
       currentFilter = chip.dataset.filter;
-      pageLimit = PAGE_SIZE;
       if (typeof db !== 'undefined' && db) startDressesListener();
-      renderDressesGrid();
+      mergeDresses();
     });
   });
 
@@ -305,8 +312,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // 5. Render Submissions Grid Cards
   // -------------------------------------------------------------
 
-  function photoTotal(d) {
-    return Math.max(Number(d.imageCount) || 0, (d.images || []).length);
+  function dressesLoadingHtml() {
+    return `<div style="grid-column: 1 / -1; text-align: center; padding: 24px; color: var(--text-secondary);">⏳ ${adminI18n.lang === 'ar' ? 'جاري تحميل الفساتين...' : 'Loading gowns...'}</div>`;
   }
 
   function renderDressesGrid() {
@@ -345,6 +352,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!elDressesGrid) return;
     elDressesGrid.innerHTML = '';
 
+    if (dressesLoading && filtered.length === 0) {
+      elDressesGrid.innerHTML = dressesLoadingHtml();
+      return;
+    }
+
     if (filtered.length === 0 && !hasMoreDresses) {
       elDressesGrid.innerHTML = `
         <div style="grid-column: 1 / -1; text-align: center; padding: 48px; color: var(--text-secondary); background: var(--surface-card); border-radius: var(--radius-luxury); border: 1px solid var(--border-color);">
@@ -355,7 +367,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     filtered.forEach(dress => {
-      const coverImage = (dress.images && dress.images.length > 0) ? dress.images[0] : 'assets/logo.jpg';
       const formattedPhone = (dress.phone || '').replace(/\D/g, '');
       const waNumber = formattedPhone.startsWith('0') ? '20' + formattedPhone.substring(1) : formattedPhone;
 
@@ -380,11 +391,11 @@ document.addEventListener('DOMContentLoaded', () => {
       card.className = 'dress-card';
       card.innerHTML = `
         <div class="dress-cover-frame">
-          <img src="${coverImage}" class="dress-cover-img" alt="صورة الفستان" loading="lazy" decoding="async" />
+          <img class="dress-cover-img" alt="صورة الفستان" decoding="async" />
           <span class="status-badge ${badgeClass}">${statusText}</span>
           <span class="listing-type-badge">${listingTypeStr}</span>
           ${(dress.availability && dress.availability !== 'available') ? `<span class="avail-badge">${adminI18n.t('avail.' + dress.availability)}</span>` : ''}
-          ${photoTotal(dress) > 1 ? `<span class="photo-count-badge">📷 ${photoTotal(dress)}</span>` : ''}
+          ${gownPhotoTotal(dress) > 1 ? `<span class="photo-count-badge">📷 ${gownPhotoTotal(dress)}</span>` : ''}
         </div>
 
         <div class="dress-body">
@@ -432,13 +443,16 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `;
       const coverEl = card.querySelector('.dress-cover-frame');
-      if (coverEl && dress.images && dress.images.length) {
+      showGownPhoto(card.querySelector('.dress-cover-img'), dress, 'thumb');
+      if (gownPhotoTotal(dress)) {
         coverEl.style.cursor = 'zoom-in';
-        coverEl.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(dress.images, 0, dress); });
+        coverEl.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(dress, 0); });
       }
 
       elDressesGrid.appendChild(card);
     });
+
+    if (dressesLoading) elDressesGrid.insertAdjacentHTML('beforeend', dressesLoadingHtml());
 
     if (hasMoreDresses) {
       const more = document.createElement('div');
@@ -447,8 +461,7 @@ document.addEventListener('DOMContentLoaded', () => {
       elDressesGrid.appendChild(more);
       more.querySelector('#btnShowMore').addEventListener('click', (e) => {
         e.target.disabled = true;
-        pageLimit += PAGE_SIZE;
-        startDressesListener();
+        dressPager.more();
       });
     }
 
@@ -546,8 +559,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const dress = allDresses.find(d => d.id === id);
     if (!dress || !elModalContent) return;
 
-    let images = (dress.images || []).slice();
-    if (extraPhotosCache[dress.id]) images = [images[0], ...extraPhotosCache[dress.id]];
+    const total = gownPhotoTotal(dress);
     const formattedPhone = (dress.phone || '').replace(/\D/g, '');
     const waNumber = formattedPhone.startsWith('0') ? '20' + formattedPhone.substring(1) : formattedPhone;
 
@@ -561,10 +573,10 @@ document.addEventListener('DOMContentLoaded', () => {
       </div>
 
       <!-- Image Scroller Gallery -->
-      ${images.length > 0 ? `
+      ${total > 0 ? `
         <div class="gallery-scroller">
-          ${images.map((img, idx) => `
-            <img src="${img}" class="gallery-thumb" alt="صورة ${idx + 1}" data-idx="${idx}" />
+          ${Array.from({ length: total }, (_, idx) => `
+            <img class="gallery-thumb" alt="صورة ${idx + 1}" data-idx="${idx}" />
           `).join('')}
         </div>
       ` : ''}
@@ -666,25 +678,12 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
-    const bindThumbs = () => {
-      elModalContent.querySelectorAll('.gallery-thumb').forEach(img => {
-        img.addEventListener('click', () => openLightbox(images, Number(img.dataset.idx), { ...dress, images }));
-      });
-    };
-    bindThumbs();
-
-    // Only the cover is on the dress document; the reviewer gets the rest as soon as the details open
-    if (images.length < photoTotal(dress)) {
-      loadExtraPhotos(dress.id).then(extras => {
-        extraPhotosCache[dress.id] = extras;
-        images = [images[0], ...extras];
-        const scroller = elModalContent.querySelector('.gallery-scroller');
-        if (scroller) {
-          scroller.innerHTML = images.map((img, idx) => `<img src="${img}" class="gallery-thumb" alt="${idx + 1}" data-idx="${idx}" />`).join('');
-          bindThumbs();
-        }
-      }).catch(err => console.warn('Extra photos unavailable:', err.message));
-    }
+    // The reviewer needs every photo, so they all start loading as soon as the details open
+    elModalContent.querySelectorAll('.gallery-thumb').forEach(img => {
+      const idx = Number(img.dataset.idx);
+      showGownPhoto(img, dress, idx);
+      img.addEventListener('click', () => openLightbox(dress, idx));
+    });
 
     if (elModalOverlay) elModalOverlay.classList.add('active');
   }
@@ -700,11 +699,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const confirmMsg = adminI18n.lang === 'ar' ? 'هل أنتِ متأكدة من حذف هذا الفستان نهائياً من قاعدة البيانات؟' : 'Are you sure you want to delete this dress submission permanently?';
     if (confirm(confirmMsg)) {
       if (typeof db !== 'undefined' && db) {
+        const dress = allDresses.find(d => d.id === id);
         await db.collection('dresses').doc(id).delete();
         try { await db.collection('dresses_private').doc(id).delete(); } catch (e) { console.warn(e.message); }
         try {
-          const photos = await db.collection('dresses').doc(id).collection('photos').get();
-          await Promise.all(photos.docs.map(p => p.ref.delete()));
+          const photos = db.collection('dresses').doc(id).collection('photos');
+          const ids = ['thumb', ...Array.from({ length: dress ? gownPhotoTotal(dress) : 0 }, (_, i) => gownPhotoId(i))];
+          await Promise.all(ids.map(p => photos.doc(p).delete()));
         } catch (e) { console.warn(e.message); }
         if (elModalOverlay) elModalOverlay.classList.remove('active');
       }
@@ -747,6 +748,25 @@ document.addEventListener('DOMContentLoaded', () => {
     if (elOrdersView) elOrdersView.classList.toggle('hidden', !isOrders);
     if (elTabDresses) elTabDresses.classList.toggle('active', !isOrders);
     if (elTabOrders) elTabOrders.classList.toggle('active', isOrders);
+    if (isOrders) showOrderPhotos();
+  }
+
+  // An ordered gown may not be on a loaded page, so its document is fetched when needed
+  const orderDresses = {};
+  function showOrderPhotos() {
+    if (!elOrdersView || elOrdersView.classList.contains('hidden')) return;
+    elOrdersGrid.querySelectorAll('.order-item-img').forEach(async img => {
+      const id = img.dataset.dress;
+      try {
+        const loaded = allDresses.find(d => d.id === id);
+        if (!loaded && !orderDresses[id]) orderDresses[id] = db.collection('dresses').doc(id).get();
+        const dress = loaded || await orderDresses[id].then(doc => doc.exists ? { ...doc.data(), id } : null);
+        if (dress) showGownPhoto(img, dress, 'thumb');
+      } catch (err) {
+        delete orderDresses[id];
+        console.warn('Order photo unavailable:', err.message);
+      }
+    });
   }
   if (elTabDresses) elTabDresses.addEventListener('click', () => showTab('dresses'));
   if (elTabOrders) elTabOrders.addEventListener('click', () => showTab('orders'));
@@ -810,10 +830,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const wa = digits.startsWith('0') ? '20' + digits.substring(1) : digits;
       const when = o.createdAt ? new Date(o.createdAt).toLocaleString(adminI18n.lang === 'ar' ? 'ar-EG' : 'en-GB') : '';
       const items = (o.items || []).map(it => {
-        const dress = allDresses.find(d => d.id === it.dressId);
-        const img = (dress && dress.images && dress.images[0]) || 'assets/logo.jpg';
         return `<div style="display:flex; gap:10px; align-items:center; margin-bottom:8px;">
-          <img src="${escHtml(img)}" alt="" style="width:46px; height:60px; object-fit:cover; border-radius:8px;" />
+          <img class="order-item-img" data-dress="${escHtml(it.dressId)}" src="assets/logo.jpg" alt="" style="width:46px; height:60px; object-fit:cover; border-radius:8px;" />
           <div style="font-size:0.85rem;">
             <strong>${escHtml(it.title)}</strong><br />
             ${it.mode === 'rent' ? t('order.rent') : t('order.buy')} • ${Number(it.price).toLocaleString()}
@@ -847,6 +865,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>`;
     }).join('');
 
+    showOrderPhotos();
     elOrdersGrid.querySelectorAll('.order-status-select').forEach(sel => {
       sel.addEventListener('change', async () => {
         try {
@@ -870,7 +889,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // 8. Image Lightbox (browse all photos of a gown)
   // -------------------------------------------------------------
 
-  let lbImages = [];
+  let lbDress = null;
+  let lbTotal = 0;
   let lbIndex = 0;
   let elLightbox = null;
 
@@ -913,65 +933,46 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  let lbDress = null;
-  let lbTotal = 0;
-  let lbLoading = false;
-
+  // Photos that are not downloaded yet show as empty slots; clicking a slot loads its photo
   function renderLightboxStrip() {
     const strip = elLightbox.querySelector('.lightbox-strip');
-    let html = lbImages.map((src, i) => `<img src="${escHtml(src)}" data-i="${i}" alt="" />`).join('');
-    // Photos that are not downloaded yet show as empty slots
-    for (let i = lbImages.length; i < lbTotal; i++) html += '<div class="lightbox-slot"></div>';
-    strip.innerHTML = html;
+    strip.innerHTML = Array.from({ length: lbTotal }, (_, i) => {
+      const src = gownPhotoIfReady(lbDress, i);
+      const current = i === lbIndex ? 'current' : '';
+      return src
+        ? `<img src="${escHtml(src)}" data-i="${i}" class="${current}" alt="" />`
+        : `<div class="lightbox-slot ${current}" data-i="${i}"></div>`;
+    }).join('');
+    const el = strip.querySelector('.current');
+    if (el) el.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
 
-  // images: what is loaded so far; dress: used to fetch the remaining photos when the viewer flips
-  function openLightbox(images, index, dress) {
-    if (!images || !images.length) return;
+  function openLightbox(dress, index) {
+    if (!gownPhotoTotal(dress)) return;
     if (!elLightbox) buildLightbox();
-    lbImages = images;
+    lbDress = dress;
+    lbTotal = gownPhotoTotal(dress);
     lbIndex = index || 0;
-    lbDress = dress || null;
-    lbTotal = dress ? Math.max(photoTotal(dress), images.length) : images.length;
-    lbLoading = false;
-    if (dress && extraPhotosCache[dress.id] && images.length < lbTotal) lbImages = [images[0], ...extraPhotosCache[dress.id]];
-    renderLightboxStrip();
     elLightbox.classList.add('active');
     showLightbox();
   }
 
-  async function stepLightbox(delta) {
-    if (lbLoading) return;
-    if (lbImages.length < lbTotal && lbDress) {
-      lbLoading = true;
-      elLightbox.querySelector('.lightbox-counter').textContent = '…';
-      try {
-        const extras = extraPhotosCache[lbDress.id] || await loadExtraPhotos(lbDress.id);
-        extraPhotosCache[lbDress.id] = extras;
-        lbImages = [lbImages[0], ...extras];
-        lbTotal = lbImages.length;
-        renderLightboxStrip();
-      } catch (err) {
-        console.warn('Extra photos unavailable:', err.message);
-        lbLoading = false;
-        showLightbox();
-        return;
-      }
-      lbLoading = false;
-    }
-    lbIndex = (lbIndex + delta + lbImages.length) % lbImages.length;
+  function stepLightbox(delta) {
+    lbIndex = (lbIndex + delta + lbTotal) % lbTotal;
     showLightbox();
   }
 
   function showLightbox() {
-    elLightbox.querySelector('.lightbox-img').src = lbImages[lbIndex];
-    elLightbox.querySelector('.lightbox-counter').textContent = `${lbIndex + 1} / ${Math.max(lbTotal, lbImages.length)}`;
-    const multi = Math.max(lbTotal, lbImages.length) > 1;
-    elLightbox.querySelectorAll('.lightbox-nav, .lightbox-strip').forEach(el => { el.style.display = multi ? '' : 'none'; });
-    elLightbox.querySelectorAll('.lightbox-strip img').forEach((el, i) => {
-      el.classList.toggle('current', i === lbIndex);
-      if (i === lbIndex) el.scrollIntoView({ block: 'nearest', inline: 'center' });
-    });
+    const dress = lbDress;
+    elLightbox.querySelector('.lightbox-counter').textContent = `${lbIndex + 1} / ${lbTotal}`;
+    elLightbox.querySelectorAll('.lightbox-nav, .lightbox-strip').forEach(el => { el.style.display = lbTotal > 1 ? '' : 'none'; });
+    renderLightboxStrip();
+    if (gownPhotoIfReady(dress, lbIndex)) {
+      showGownPhoto(elLightbox.querySelector('.lightbox-img'), dress, lbIndex);
+    } else {
+      showGownPhoto(elLightbox.querySelector('.lightbox-img'), dress, lbIndex)
+        .then(() => { if (lbDress === dress) renderLightboxStrip(); });
+    }
   }
 
   function closeLightbox() {

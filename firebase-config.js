@@ -40,14 +40,3 @@ function initAdminFirebase() {
 }
 
 initAdminFirebase();
-
-
-/**
- * Load the extra (non-cover) photos of a dress, in order.
- * @param {string} dressId
- * @returns {Promise<string[]>}
- */
-async function loadExtraPhotos(dressId) {
-  const snap = await db.collection('dresses').doc(dressId).collection('photos').orderBy('order').get();
-  return snap.docs.map(d => d.data().data);
-}

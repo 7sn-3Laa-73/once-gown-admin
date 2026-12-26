@@ -875,3 +875,13 @@ h1, h2, h3, h4, .brand-title {
 }
 
 .lightbox-slot { height: 70px; width: 52px; border-radius: 6px; background: rgba(255, 255, 255, 0.12); flex: 0 0 auto; }
+
+/* placeholder while a gown photo loads */
+.photo-loading { background: linear-gradient(100deg, #f7e9eb 35%, #fdf6f7 50%, #f7e9eb 65%) 0 0 / 200% 100%; animation: photoShimmer 1.3s linear infinite; }
+@keyframes photoShimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+@media (prefers-reduced-motion: reduce) { .photo-loading { animation: none; } }
+.lightbox-slot { cursor: pointer; border: 2px solid transparent; }
+.lightbox-slot.current { border-color: #fff; }
+.lightbox-img.photo-loading { min-width: 200px; min-height: 280px; }
+/* photo browsing always runs left to right, whatever the page language */
+.lightbox-overlay { direction: ltr; }
