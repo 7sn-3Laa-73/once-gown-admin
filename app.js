@@ -867,44 +867,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
   // -------------------------------------------------------------
-  // 9. One-time optimisation of old gowns: move extra photos to dresses/{id}/photos
-  // -------------------------------------------------------------
-
-  async function optimizeOldDresses() {
-    const isAr = adminI18n.lang === 'ar';
-    const msg = isAr
-      ? 'سيتم نقل الصور الإضافية للفساتين القديمة إلى مكان منفصل لتسريع التحميل (الصورة الأولى تبقى في الفستان). لا تُحذف أي صورة. هل تريدين المتابعة؟'
-      : 'Extra photos of old gowns will be moved to a separate place to speed up loading (the cover stays on the gown). No photo is deleted. Continue?';
-    if (!confirm(msg)) return;
-
-    const btn = document.getElementById('btnOptimizeOld');
-    if (btn) btn.disabled = true;
-    let done = 0;
-    try {
-      const snap = await db.collection('dresses').get();
-      for (const doc of snap.docs) {
-        const d = doc.data();
-        const imgs = Array.isArray(d.images) ? d.images : [];
-        if (imgs.length <= 1 || d.imageCount) continue;
-        const batch = db.batch();
-        imgs.slice(1).forEach((data, i) => {
-          batch.set(doc.ref.collection('photos').doc(String(i + 1).padStart(3, '0')), { order: i + 1, data });
-        });
-        batch.update(doc.ref, { images: imgs.slice(0, 1), imageCount: imgs.length });
-        await batch.commit();
-        done++;
-        if (btn) btn.textContent = `⏳ ${done}`;
-      }
-      alert(isAr ? `تم تحسين ${done} فستان.` : `Optimised ${done} gowns.`);
-    } catch (err) {
-      alert((isAr ? 'حدث خطأ: ' : 'Error: ') + err.message);
-    }
-    if (btn) { btn.disabled = false; btn.textContent = isAr ? '⚡ تحسين الفساتين القديمة' : '⚡ Optimise old gowns'; }
-  }
-  const elBtnOptimize = document.getElementById('btnOptimizeOld');
-  if (elBtnOptimize) elBtnOptimize.addEventListener('click', optimizeOldDresses);
-
-  // -------------------------------------------------------------
   // 8. Image Lightbox (browse all photos of a gown)
   // -------------------------------------------------------------
 
