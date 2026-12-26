@@ -15,9 +15,13 @@ document.addEventListener('DOMContentLoaded', () => {
   let publicDresses = [];
   let privateById = {};
   let allOrders = [];
-  const PAGE_SIZE = 12;
-  let visibleCount = PAGE_SIZE;
-  let lastFilterKey = '';
+  const PAGE_SIZE = 10;
+  let pageLimit = PAGE_SIZE;
+  let hasMoreDresses = false;
+  let dressesUnsub = null;
+  let orderByCreated = true;
+  let serverCounts = null;
+  const extraPhotosCache = {};
   let orderFilter = 'all';
   let currentFilter = 'all';
   let searchQuery = '';
@@ -196,18 +200,56 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
 
-    db.collection('dresses').onSnapshot((snapshot) => {
+    startDressesListener();
+  }
+
+  // Dresses are loaded a page at a time (10 by default); "Show more" re-subscribes with a larger limit.
+  // Documents already downloaded come from the local cache, so only the new ones are fetched.
+  function startDressesListener() {
+    if (dressesUnsub) dressesUnsub();
+    let q = db.collection('dresses');
+    if (currentFilter !== 'all') q = q.where('status', '==', currentFilter);
+    if (orderByCreated) q = q.orderBy('createdAt', 'desc');
+    dressesUnsub = q.limit(pageLimit).onSnapshot((snapshot) => {
       publicDresses = [];
       snapshot.forEach(doc => {
-        publicDresses.push({
-          id: doc.id,
-          ...doc.data()
-        });
+        publicDresses.push({ id: doc.id, ...doc.data() });
       });
+      if (!orderByCreated) publicDresses.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      hasMoreDresses = snapshot.size >= pageLimit;
       mergeDresses();
+      refreshServerCounts();
     }, (error) => {
+      if (orderByCreated && error.code === 'failed-precondition') {
+        console.warn('Create the suggested Firestore index for ordered filtering:', error.message);
+        orderByCreated = false;
+        startDressesListener();
+        return;
+      }
       console.error('❌ Error listening to Firestore collection:', error);
     });
+  }
+
+  // Totals for the stat cards come from server-side counts, not from the loaded page
+  let countsTimer = null;
+  function refreshServerCounts() {
+    if (countsTimer) return;
+    countsTimer = setTimeout(async () => {
+      countsTimer = null;
+      const col = db.collection('dresses');
+      if (typeof col.count !== 'function') { serverCounts = null; updateStats(); return; }
+      try {
+        const get = q => q.count().get().then(s => s.data().count);
+        const [total, approved, rejected] = await Promise.all([
+          get(col), get(col.where('status', '==', 'approved')), get(col.where('status', '==', 'rejected'))
+        ]);
+        serverCounts = { total, approved, rejected, pending: Math.max(0, total - approved - rejected) };
+      } catch (e) {
+        console.warn('Count aggregation unavailable:', e.message);
+        serverCounts = null;
+      }
+      updateStats();
+    }, 300);
   }
 
   // Coalesce back-to-back snapshots (dresses + dresses_private) into a single re-render
@@ -233,18 +275,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const approved = allDresses.filter(d => d.status === 'approved').length;
     const rejected = allDresses.filter(d => d.status === 'rejected').length;
 
-    if (elStatTotal) elStatTotal.textContent = total;
-    if (elStatPending) elStatPending.textContent = pending;
-    if (elStatApproved) elStatApproved.textContent = approved;
-    if (elStatRejected) elStatRejected.textContent = rejected;
+    const c = serverCounts || { total, pending, approved, rejected };
+    if (elStatTotal) elStatTotal.textContent = c.total;
+    if (elStatPending) elStatPending.textContent = c.pending;
+    if (elStatApproved) elStatApproved.textContent = c.approved;
+    if (elStatRejected) elStatRejected.textContent = c.rejected;
   }
 
   // Setup Filter Chips & Search
-  document.querySelectorAll('.filter-chip').forEach(chip => {
+  document.querySelectorAll('.filter-chip[data-filter]').forEach(chip => {
     chip.addEventListener('click', () => {
-      document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
+      document.querySelectorAll('.filter-chip[data-filter]').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
       currentFilter = chip.dataset.filter;
+      pageLimit = PAGE_SIZE;
+      if (typeof db !== 'undefined' && db) startDressesListener();
       renderDressesGrid();
     });
   });
@@ -259,6 +304,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // -------------------------------------------------------------
   // 5. Render Submissions Grid Cards
   // -------------------------------------------------------------
+
+  function photoTotal(d) {
+    return Math.max(Number(d.imageCount) || 0, (d.images || []).length);
+  }
 
   function renderDressesGrid() {
     let filtered = [...allDresses];
@@ -296,7 +345,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!elDressesGrid) return;
     elDressesGrid.innerHTML = '';
 
-    if (filtered.length === 0) {
+    if (filtered.length === 0 && !hasMoreDresses) {
       elDressesGrid.innerHTML = `
         <div style="grid-column: 1 / -1; text-align: center; padding: 48px; color: var(--text-secondary); background: var(--surface-card); border-radius: var(--radius-luxury); border: 1px solid var(--border-color);">
           ${adminI18n.t('toolbar.noResults')}
@@ -305,11 +354,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // Render in pages so the first screen appears quickly
-    const filterKey = currentFilter + '|' + searchQuery;
-    if (filterKey !== lastFilterKey) { lastFilterKey = filterKey; visibleCount = PAGE_SIZE; }
-
-    filtered.slice(0, visibleCount).forEach(dress => {
+    filtered.forEach(dress => {
       const coverImage = (dress.images && dress.images.length > 0) ? dress.images[0] : 'assets/logo.jpg';
       const formattedPhone = (dress.phone || '').replace(/\D/g, '');
       const waNumber = formattedPhone.startsWith('0') ? '20' + formattedPhone.substring(1) : formattedPhone;
@@ -339,7 +384,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <span class="status-badge ${badgeClass}">${statusText}</span>
           <span class="listing-type-badge">${listingTypeStr}</span>
           ${(dress.availability && dress.availability !== 'available') ? `<span class="avail-badge">${adminI18n.t('avail.' + dress.availability)}</span>` : ''}
-          ${(dress.images && dress.images.length > 1) ? `<span class="photo-count-badge">📷 ${dress.images.length}</span>` : ''}
+          ${photoTotal(dress) > 1 ? `<span class="photo-count-badge">📷 ${photoTotal(dress)}</span>` : ''}
         </div>
 
         <div class="dress-body">
@@ -389,20 +434,21 @@ document.addEventListener('DOMContentLoaded', () => {
       const coverEl = card.querySelector('.dress-cover-frame');
       if (coverEl && dress.images && dress.images.length) {
         coverEl.style.cursor = 'zoom-in';
-        coverEl.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(dress.images, 0); });
+        coverEl.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(dress.images, 0, dress); });
       }
 
       elDressesGrid.appendChild(card);
     });
 
-    if (filtered.length > visibleCount) {
+    if (hasMoreDresses) {
       const more = document.createElement('div');
       more.style.cssText = 'grid-column: 1 / -1; text-align: center; padding: 10px;';
-      more.innerHTML = `<button type="button" class="btn-sm" id="btnShowMore" style="padding: 12px 28px; font-size: 0.9rem;">${adminI18n.lang === 'ar' ? 'عرض المزيد' : 'Show more'} (${filtered.length - visibleCount})</button>`;
+      more.innerHTML = `<button type="button" class="btn-sm" id="btnShowMore" style="padding: 12px 28px; font-size: 0.9rem;">${adminI18n.lang === 'ar' ? 'عرض المزيد' : 'Show more'}</button>`;
       elDressesGrid.appendChild(more);
-      more.querySelector('#btnShowMore').addEventListener('click', () => {
-        visibleCount += PAGE_SIZE;
-        renderDressesGrid();
+      more.querySelector('#btnShowMore').addEventListener('click', (e) => {
+        e.target.disabled = true;
+        pageLimit += PAGE_SIZE;
+        startDressesListener();
       });
     }
 
@@ -500,7 +546,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const dress = allDresses.find(d => d.id === id);
     if (!dress || !elModalContent) return;
 
-    const images = dress.images || [];
+    let images = (dress.images || []).slice();
+    if (extraPhotosCache[dress.id]) images = [images[0], ...extraPhotosCache[dress.id]];
     const formattedPhone = (dress.phone || '').replace(/\D/g, '');
     const waNumber = formattedPhone.startsWith('0') ? '20' + formattedPhone.substring(1) : formattedPhone;
 
@@ -619,9 +666,25 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
-    elModalContent.querySelectorAll('.gallery-thumb').forEach(img => {
-      img.addEventListener('click', () => openLightbox(images, Number(img.dataset.idx)));
-    });
+    const bindThumbs = () => {
+      elModalContent.querySelectorAll('.gallery-thumb').forEach(img => {
+        img.addEventListener('click', () => openLightbox(images, Number(img.dataset.idx), { ...dress, images }));
+      });
+    };
+    bindThumbs();
+
+    // Only the cover is on the dress document; the reviewer gets the rest as soon as the details open
+    if (images.length < photoTotal(dress)) {
+      loadExtraPhotos(dress.id).then(extras => {
+        extraPhotosCache[dress.id] = extras;
+        images = [images[0], ...extras];
+        const scroller = elModalContent.querySelector('.gallery-scroller');
+        if (scroller) {
+          scroller.innerHTML = images.map((img, idx) => `<img src="${img}" class="gallery-thumb" alt="${idx + 1}" data-idx="${idx}" />`).join('');
+          bindThumbs();
+        }
+      }).catch(err => console.warn('Extra photos unavailable:', err.message));
+    }
 
     if (elModalOverlay) elModalOverlay.classList.add('active');
   }
@@ -639,6 +702,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (typeof db !== 'undefined' && db) {
         await db.collection('dresses').doc(id).delete();
         try { await db.collection('dresses_private').doc(id).delete(); } catch (e) { console.warn(e.message); }
+        try {
+          const photos = await db.collection('dresses').doc(id).collection('photos').get();
+          await Promise.all(photos.docs.map(p => p.ref.delete()));
+        } catch (e) { console.warn(e.message); }
         if (elModalOverlay) elModalOverlay.classList.remove('active');
       }
     }
@@ -798,6 +865,45 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+
+  // -------------------------------------------------------------
+  // 9. One-time optimisation of old gowns: move extra photos to dresses/{id}/photos
+  // -------------------------------------------------------------
+
+  async function optimizeOldDresses() {
+    const isAr = adminI18n.lang === 'ar';
+    const msg = isAr
+      ? 'سيتم نقل الصور الإضافية للفساتين القديمة إلى مكان منفصل لتسريع التحميل (الصورة الأولى تبقى في الفستان). لا تُحذف أي صورة. هل تريدين المتابعة؟'
+      : 'Extra photos of old gowns will be moved to a separate place to speed up loading (the cover stays on the gown). No photo is deleted. Continue?';
+    if (!confirm(msg)) return;
+
+    const btn = document.getElementById('btnOptimizeOld');
+    if (btn) btn.disabled = true;
+    let done = 0;
+    try {
+      const snap = await db.collection('dresses').get();
+      for (const doc of snap.docs) {
+        const d = doc.data();
+        const imgs = Array.isArray(d.images) ? d.images : [];
+        if (imgs.length <= 1 || d.imageCount) continue;
+        const batch = db.batch();
+        imgs.slice(1).forEach((data, i) => {
+          batch.set(doc.ref.collection('photos').doc(String(i + 1).padStart(3, '0')), { order: i + 1, data });
+        });
+        batch.update(doc.ref, { images: imgs.slice(0, 1), imageCount: imgs.length });
+        await batch.commit();
+        done++;
+        if (btn) btn.textContent = `⏳ ${done}`;
+      }
+      alert(isAr ? `تم تحسين ${done} فستان.` : `Optimised ${done} gowns.`);
+    } catch (err) {
+      alert((isAr ? 'حدث خطأ: ' : 'Error: ') + err.message);
+    }
+    if (btn) { btn.disabled = false; btn.textContent = isAr ? '⚡ تحسين الفساتين القديمة' : '⚡ Optimise old gowns'; }
+  }
+  const elBtnOptimize = document.getElementById('btnOptimizeOld');
+  if (elBtnOptimize) elBtnOptimize.addEventListener('click', optimizeOldDresses);
+
   // -------------------------------------------------------------
   // 8. Image Lightbox (browse all photos of a gown)
   // -------------------------------------------------------------
@@ -845,26 +951,60 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function openLightbox(images, index) {
+  let lbDress = null;
+  let lbTotal = 0;
+  let lbLoading = false;
+
+  function renderLightboxStrip() {
+    const strip = elLightbox.querySelector('.lightbox-strip');
+    let html = lbImages.map((src, i) => `<img src="${escHtml(src)}" data-i="${i}" alt="" />`).join('');
+    // Photos that are not downloaded yet show as empty slots
+    for (let i = lbImages.length; i < lbTotal; i++) html += '<div class="lightbox-slot"></div>';
+    strip.innerHTML = html;
+  }
+
+  // images: what is loaded so far; dress: used to fetch the remaining photos when the viewer flips
+  function openLightbox(images, index, dress) {
     if (!images || !images.length) return;
     if (!elLightbox) buildLightbox();
     lbImages = images;
     lbIndex = index || 0;
-    elLightbox.querySelector('.lightbox-strip').innerHTML = images.map((src, i) =>
-      `<img src="${escHtml(src)}" data-i="${i}" alt="" />`).join('');
+    lbDress = dress || null;
+    lbTotal = dress ? Math.max(photoTotal(dress), images.length) : images.length;
+    lbLoading = false;
+    if (dress && extraPhotosCache[dress.id] && images.length < lbTotal) lbImages = [images[0], ...extraPhotosCache[dress.id]];
+    renderLightboxStrip();
     elLightbox.classList.add('active');
     showLightbox();
   }
 
-  function stepLightbox(delta) {
+  async function stepLightbox(delta) {
+    if (lbLoading) return;
+    if (lbImages.length < lbTotal && lbDress) {
+      lbLoading = true;
+      elLightbox.querySelector('.lightbox-counter').textContent = '…';
+      try {
+        const extras = extraPhotosCache[lbDress.id] || await loadExtraPhotos(lbDress.id);
+        extraPhotosCache[lbDress.id] = extras;
+        lbImages = [lbImages[0], ...extras];
+        lbTotal = lbImages.length;
+        renderLightboxStrip();
+      } catch (err) {
+        console.warn('Extra photos unavailable:', err.message);
+        lbLoading = false;
+        showLightbox();
+        return;
+      }
+      lbLoading = false;
+    }
     lbIndex = (lbIndex + delta + lbImages.length) % lbImages.length;
     showLightbox();
   }
 
   function showLightbox() {
     elLightbox.querySelector('.lightbox-img').src = lbImages[lbIndex];
-    elLightbox.querySelector('.lightbox-counter').textContent = `${lbIndex + 1} / ${lbImages.length}`;
-    const multi = lbImages.length > 1;
+    elLightbox.querySelector('.lightbox-counter').textContent = `${lbIndex + 1} / ${Math.max(lbTotal, lbImages.length)}`;
+    const multi = Math.max(lbTotal, lbImages.length) > 1;
     elLightbox.querySelectorAll('.lightbox-nav, .lightbox-strip').forEach(el => { el.style.display = multi ? '' : 'none'; });
     elLightbox.querySelectorAll('.lightbox-strip img').forEach((el, i) => {
       el.classList.toggle('current', i === lbIndex);
