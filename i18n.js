@@ -116,7 +116,22 @@ const adminTranslations = {
     "modal.none": "None",
     "modal.yes": "Yes",
     "modal.no": "No",
-    "modal.currency": "EGP"
+    "modal.currency": "EGP",
+
+    // Edit gown details
+    "edit.btn": "Edit details",
+    "edit.title": "Edit gown details",
+    "edit.save": "Save changes",
+    "edit.cancel": "Cancel",
+    "edit.error": "Could not save changes:",
+    "edit.city": "City / Area:",
+    "edit.address": "Detailed address:",
+    "edit.category": "Category:",
+    "edit.fabric": "Fabric:",
+    "edit.defectDetails": "Flaw details:",
+    "edit.alterationDetails": "Alteration details:",
+    "edit.rentDuration": "Rental period:",
+    "edit.deposit": "Deposit:"
   },
 
   ar: {
@@ -231,7 +246,22 @@ const adminTranslations = {
     "modal.none": "لا يوجد",
     "modal.yes": "نعم",
     "modal.no": "لا",
-    "modal.currency": "ج.م"
+    "modal.currency": "ج.م",
+
+    // Edit gown details
+    "edit.btn": "تعديل التفاصيل",
+    "edit.title": "تعديل بيانات الفستان",
+    "edit.save": "حفظ التعديلات",
+    "edit.cancel": "إلغاء",
+    "edit.error": "تعذر حفظ التعديلات:",
+    "edit.city": "المدينة / المنطقة:",
+    "edit.address": "العنوان بالتفصيل:",
+    "edit.category": "الفئة:",
+    "edit.fabric": "الخامة:",
+    "edit.defectDetails": "تفاصيل العيوب:",
+    "edit.alterationDetails": "تفاصيل التعديل المسموح:",
+    "edit.rentDuration": "مدة الإيجار:",
+    "edit.deposit": "التأمين:"
   }
 };
 

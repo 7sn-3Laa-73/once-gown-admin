@@ -6,9 +6,8 @@
 
 document.addEventListener('DOMContentLoaded', () => {
 
-  // Admin Credentials Default Fallback
+  // Must match isAdmin() in firestore.rules
   const ADMIN_EMAIL = 'admin@oncegown.com';
-  const ADMIN_PASS = 'OnceGownAdmin2026!';
 
   // App State
   let allDresses = [];
@@ -53,9 +52,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // Setup Language Switcher
   setupLanguageSwitcher();
 
-  // Check Local Auth Session
-  if (localStorage.getItem('once_gown_admin_session') === 'true') {
-    showDashboard();
+  // Open the dashboard only for a real Firebase session, since the database rules require one
+  if (auth) {
+    const unsubscribe = auth.onAuthStateChanged(user => {
+      unsubscribe();
+      if (user && user.email === ADMIN_EMAIL) showDashboard();
+    });
   }
 
   // -------------------------------------------------------------
@@ -87,43 +89,31 @@ document.addEventListener('DOMContentLoaded', () => {
   if (elLoginForm) {
     elLoginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const email = (elEmailInput.value || '').trim();
+      const email = (elEmailInput.value || '').trim().toLowerCase();
       const pass = (elPassInput.value || '').trim();
       elLoginError.classList.add('hidden');
 
-      if (email === ADMIN_EMAIL && pass === ADMIN_PASS) {
-        // Also sign in to Firebase Auth so admin-only collections (dresses_private) can be read
-        if (typeof auth !== 'undefined' && auth) {
-          try { await auth.signInWithEmailAndPassword(email, pass); } catch (err) { console.warn('Firebase auth note:', err.message); }
-        }
-        localStorage.setItem('once_gown_admin_session', 'true');
+      const fail = (message) => {
+        elLoginError.classList.remove('hidden');
+        elLoginError.textContent = message;
+      };
+
+      if (email !== ADMIN_EMAIL) return fail(adminI18n.t('admin.invalidLogin'));
+      if (!auth) return fail('Firebase did not load. Check the connection and reload the page.');
+
+      try {
+        await auth.signInWithEmailAndPassword(email, pass);
         showDashboard();
-        return;
+      } catch (err) {
+        console.warn('Firebase auth attempt note:', err.message);
+        fail(`${adminI18n.t('admin.invalidLogin')} (${err.code || err.message})`);
       }
-
-      // Try Firebase Auth
-      if (typeof auth !== 'undefined' && auth) {
-        try {
-          await auth.signInWithEmailAndPassword(email, pass);
-          localStorage.setItem('once_gown_admin_session', 'true');
-          showDashboard();
-          return;
-        } catch (err) {
-          console.warn('Firebase auth attempt note:', err.message);
-        }
-      }
-
-      elLoginError.classList.remove('hidden');
-      elLoginError.textContent = adminI18n.t('admin.invalidLogin');
     });
   }
 
   if (elBtnLogout) {
-    elBtnLogout.addEventListener('click', () => {
-      localStorage.removeItem('once_gown_admin_session');
-      if (typeof auth !== 'undefined' && auth) {
-        auth.signOut();
-      }
+    elBtnLogout.addEventListener('click', async () => {
+      if (auth) await auth.signOut();
       window.location.reload();
     });
   }
@@ -661,11 +651,14 @@ document.addEventListener('DOMContentLoaded', () => {
       </div>
 
       <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 24px; flex-wrap: wrap;">
+        <button type="button" class="btn-sm btn-view" id="btnEditDress" style="padding: 10px 20px; font-size: 0.88rem;">${adminI18n.t('edit.btn')} ✏️</button>
         <button type="button" class="btn-sm btn-approve" style="padding: 10px 20px; font-size: 0.88rem;" onclick="updateDressStatusDirect('${dress.id}', 'approved')">${adminI18n.t('card.approveBtn')} ✨</button>
         <button type="button" class="btn-sm btn-reject" style="padding: 10px 20px; font-size: 0.88rem;" onclick="updateDressStatusDirect('${dress.id}', 'rejected')">${adminI18n.t('card.rejectBtn')} ❌</button>
         <button type="button" class="btn-sm" style="padding: 10px 20px; font-size: 0.88rem; background: var(--status-rejected); color:#FFF;" onclick="deleteDressDirect('${dress.id}')">${adminI18n.t('card.deleteBtn')} 🗑️</button>
       </div>
     `;
+
+    document.getElementById('btnEditDress').addEventListener('click', () => openDressEditor(dress.id));
 
     const elAvail = document.getElementById('availabilitySelect');
     if (elAvail) {
@@ -686,6 +679,139 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     if (elModalOverlay) elModalOverlay.classList.add('active');
+  }
+
+  // -------------------------------------------------------------
+  // Edit gown details (inside the same modal)
+  // -------------------------------------------------------------
+
+  // Option values must stay identical to the ones the submission form saves (user/index.html)
+  const YES_NO = [[true, 'modal.yes'], [false, 'modal.no']];
+  const EDIT_SECTIONS = [
+    ['modal.ownerSection', [
+      { key: 'ownerName', label: 'modal.ownerName' },
+      { key: 'phone', label: 'modal.phone' },
+      { key: 'secondPhone', label: 'modal.secondPhone' },
+      { key: 'governorate', label: 'card.governorate' },
+      { key: 'city', label: 'edit.city' },
+      { key: 'address', label: 'edit.address' }
+    ]],
+    ['modal.specsSection', [
+      { key: 'listingType', label: 'card.listingType', options: ['للإيجار والبيع', 'للإيجار', 'للبيع'] },
+      { key: 'dressCategory', label: 'edit.category' },
+      { key: 'brand', label: 'card.brand' },
+      { key: 'color', label: 'card.color' },
+      { key: 'size', label: 'card.size', options: ['', 'XS (34)', 'S (36)', 'M (38)', 'L (40)', 'XL (42)', 'XXL (44)', 'تفصيل / مقاس خاص'] },
+      { key: 'fabric', label: 'edit.fabric' },
+      { key: 'readyOrTailored', label: 'modal.readyOrTailored', options: ['جاهز', 'تفصيل'] },
+      { key: 'tailorName', label: 'modal.tailorName' },
+      { key: 'weightRange', label: 'modal.weightRange' },
+      { key: 'heightRange', label: 'modal.heightRange' }
+    ]],
+    ['modal.conditionSection', [
+      { key: 'condition', label: 'modal.condition', options: ['جديد (بالتكت)', 'لبس مرة واحدة', 'لبس مرتين', 'أكثر من مرتين'] },
+      { key: 'hasDefects', label: 'modal.defects', bool: true },
+      { key: 'defectDetails', label: 'edit.defectDetails' },
+      { key: 'alterationsAllowed', label: 'modal.alterations', bool: true },
+      { key: 'alterationDetails', label: 'edit.alterationDetails' }
+    ]],
+    ['modal.financialSection', [
+      { key: 'rentPrice', label: 'modal.rentPrice', number: true },
+      { key: 'rentDuration', label: 'edit.rentDuration' },
+      { key: 'deposit', label: 'edit.deposit', number: true },
+      { key: 'sellPrice', label: 'modal.sellPrice', number: true }
+    ]],
+    ['modal.notesSection', [
+      { key: 'notes', label: 'modal.notesSection', multiline: true }
+    ]]
+  ];
+  // Kept in the admin-only collection dresses_private (see user/firebase-config.js)
+  const PRIVATE_KEYS = ['ownerName', 'phone', 'secondPhone', 'address'];
+
+  function editFieldValue(dress, f) {
+    if (f.bool) return String(Boolean(dress[f.key]));
+    if (f.number) return dress[f.key] ? String(dress[f.key]) : '';
+    return String(dress[f.key] || '');
+  }
+
+  function editFieldHtml(dress, f) {
+    const value = editFieldValue(dress, f);
+    const attrs = `class="form-input" name="${f.key}"`;
+    let control;
+    if (f.bool || f.options) {
+      let options = f.bool
+        ? YES_NO.map(([v, key]) => [String(v), adminI18n.t(key)])
+        : f.options.map(v => [v, v || '-']);
+      // Keep a stored value that is not in the list, so saving never replaces it silently
+      if (!options.some(([v]) => v === value)) options = [[value, value || '-'], ...options];
+      control = `<select ${attrs}>${options.map(([v, text]) => `<option value="${escHtml(v)}" ${v === value ? 'selected' : ''}>${escHtml(text)}</option>`).join('')}</select>`;
+    } else if (f.multiline) {
+      control = `<textarea ${attrs} style="min-height: 90px; resize: vertical;">${escHtml(value)}</textarea>`;
+    } else {
+      control = `<input ${attrs} type="${f.number ? 'number' : 'text'}" ${f.number ? 'min="0"' : ''} value="${escHtml(value)}" />`;
+    }
+    return `<label style="display: block;"><strong>${adminI18n.t(f.label)}</strong>${control}</label>`;
+  }
+
+  function openDressEditor(id) {
+    const dress = allDresses.find(d => d.id === id);
+    if (!dress || !elModalContent) return;
+
+    elModalContent.innerHTML = `
+      <h2 style="font-size: 1.35rem; font-weight: 700; color: var(--rose-deep); margin-bottom: 18px;" class="brand-title">✏️ ${adminI18n.t('edit.title')}</h2>
+      <form id="dressEditForm">
+        ${EDIT_SECTIONS.map(([title, fields]) => `
+          <div class="modal-section-card">
+            <div class="modal-section-title">${adminI18n.t(title)}</div>
+            <div class="modal-info-grid">${fields.map(f => editFieldHtml(dress, f)).join('')}</div>
+          </div>
+        `).join('')}
+        <div style="display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap;">
+          <button type="button" class="btn-sm" id="btnCancelEdit" style="padding: 10px 20px; font-size: 0.88rem;">${adminI18n.t('edit.cancel')}</button>
+          <button type="submit" class="btn-sm btn-approve" style="padding: 10px 20px; font-size: 0.88rem;">${adminI18n.t('edit.save')} 💾</button>
+        </div>
+      </form>
+    `;
+
+    const form = document.getElementById('dressEditForm');
+    document.getElementById('btnCancelEdit').addEventListener('click', () => openDressModal(id));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const publicChanges = {};
+      const privateChanges = {};
+      // Only changed fields are written, so data that failed to load is never overwritten with blanks
+      EDIT_SECTIONS.forEach(([, fields]) => fields.forEach(f => {
+        const raw = form.elements[f.key].value.trim();
+        if (raw === editFieldValue(dress, f).trim()) return;
+        const value = f.bool ? raw === 'true' : f.number ? Number(raw) || 0 : raw;
+        (PRIVATE_KEYS.includes(f.key) ? privateChanges : publicChanges)[f.key] = value;
+      }));
+
+      if (!Object.keys(publicChanges).length && !Object.keys(privateChanges).length) {
+        openDressModal(id);
+        return;
+      }
+
+      const submitBtn = form.querySelector('[type="submit"]');
+      submitBtn.disabled = true;
+      try {
+        const batch = db.batch();
+        batch.update(db.collection('dresses').doc(id), { ...publicChanges, updatedAt: new Date().toISOString() });
+        if (Object.keys(privateChanges).length) {
+          batch.set(db.collection('dresses_private').doc(id), privateChanges, { merge: true });
+        }
+        await batch.commit();
+        const current = allDresses.find(d => d.id === id);
+        if (current) Object.assign(current, publicChanges, privateChanges);
+        renderDressesGrid();
+        // The modal may have been closed or switched to another gown while saving
+        if (form.isConnected && elModalOverlay.classList.contains('active')) openDressModal(id);
+      } catch (err) {
+        submitBtn.disabled = false;
+        const who = (auth && auth.currentUser && auth.currentUser.email) || 'NOT SIGNED IN';
+        alert(`${adminI18n.t('edit.error')} ${err.message}\n\nFirebase user: ${who}\nProject: ${firebaseConfig.projectId}`);
+      }
+    });
   }
 
   window.updateDressStatusDirect = async function(id, newStatus) {
@@ -715,12 +841,13 @@ document.addEventListener('DOMContentLoaded', () => {
   if (elBtnCloseModal) {
     elBtnCloseModal.addEventListener('click', () => {
       if (elModalOverlay) elModalOverlay.classList.remove('active');
+      if (elModalContent) elModalContent.innerHTML = '';
     });
   }
 
   if (elModalOverlay) {
     elModalOverlay.addEventListener('click', (e) => {
-      if (e.target === elModalOverlay) {
+      if (e.target === elModalOverlay && !document.getElementById('dressEditForm')) {
         elModalOverlay.classList.remove('active');
       }
     });
